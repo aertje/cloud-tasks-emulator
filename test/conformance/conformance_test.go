@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	cloudtasks "cloud.google.com/go/cloudtasks/apiv2"
+
 	"github.com/aertje/cloud-tasks-emulator/test/conformance"
 	"github.com/aertje/cloud-tasks-emulator/test/conformance/receiver"
 )
@@ -22,6 +24,47 @@ const (
 	happyPathGoldenPath = "golden/happypath.json"
 	dispatchGoldenPath  = "golden/dispatch.json"
 )
+
+// transport is one way of reaching the emulator's API. The batteries only see
+// the official client, so each replays unchanged over every transport and is
+// held to the same golden: the API must behave identically whichever wire
+// format carries it.
+type transport struct {
+	name string
+	// dial connects the official client to a running emulator.
+	dial func(ctx context.Context, e emulatorAddrs) (*cloudtasks.Client, error)
+}
+
+var (
+	grpcTransport = transport{
+		name: "grpc",
+		dial: func(ctx context.Context, e emulatorAddrs) (*cloudtasks.Client, error) {
+			return conformance.NewEmulatorClient(ctx, e.grpc)
+		},
+	}
+	restTransport = transport{
+		name: "rest",
+		dial: func(ctx context.Context, e emulatorAddrs) (*cloudtasks.Client, error) {
+			return conformance.NewEmulatorRESTClient(ctx, e.restURL)
+		},
+	}
+
+	transports = []transport{grpcTransport, restTransport}
+)
+
+// newClient starts a fresh emulator, with any extraEnv entries ("KEY=value")
+// added to its environment, and returns a client connected to it over this
+// transport. Both are torn down on test cleanup.
+func (tr transport) newClient(ctx context.Context, t *testing.T, extraEnv ...string) *cloudtasks.Client {
+	t.Helper()
+
+	client, err := tr.dial(ctx, startEmulator(t, extraEnv...))
+	if err != nil {
+		t.Fatalf("dial emulator over %s: %v", tr.name, err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
 
 // TestEmulatorErrors builds and starts the emulator, replays the error battery
 // against it, and asserts every captured code+template matches the golden
@@ -39,39 +82,37 @@ func TestEmulatorErrors(t *testing.T) {
 		t.Fatalf("load error golden: %v", err)
 	}
 
-	addr := startEmulator(t)
+	for _, tr := range transports {
+		t.Run(tr.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+			client := tr.newClient(ctx, t)
 
-	client, err := conformance.NewEmulatorClient(ctx, addr)
-	if err != nil {
-		t.Fatalf("dial emulator: %v", err)
-	}
-	defer client.Close()
+			results := conformance.RunErrors(ctx, client, conformance.RunOptions{
+				Project:  "conformance-test",
+				Location: "us-central1",
+				Prefix:   "emu",
+				Variants: 2,
+			})
 
-	results := conformance.RunErrors(ctx, client, conformance.RunOptions{
-		Project:  "conformance-test",
-		Location: "us-central1",
-		Prefix:   "emu",
-		Variants: 2,
-	})
+			diverged := make(map[string]bool)
+			for _, d := range conformance.CompareErrors(golden, results) {
+				diverged[d.Case] = true
+				if reason, known := conformance.KnownDivergences[d.Case]; known {
+					t.Logf("KNOWN divergence %s (%s):\n%s", d.Case, reason, d.String())
+					continue
+				}
+				t.Errorf("%s", d.String())
+			}
 
-	diverged := make(map[string]bool)
-	for _, d := range conformance.CompareErrors(golden, results) {
-		diverged[d.Case] = true
-		if reason, known := conformance.KnownDivergences[d.Case]; known {
-			t.Logf("KNOWN divergence %s (%s):\n%s", d.Case, reason, d.String())
-			continue
-		}
-		t.Errorf("%s", d.String())
-	}
-
-	// Flag accepted gaps that have started matching - the ledger entry can go.
-	for name := range conformance.KnownDivergences {
-		if !diverged[name] {
-			t.Errorf("case %q is listed in KnownDivergences but now matches real Cloud Tasks; remove it from the ledger", name)
-		}
+			// Flag accepted gaps that have started matching - the ledger entry can go.
+			for name := range conformance.KnownDivergences {
+				if !diverged[name] {
+					t.Errorf("case %q is listed in KnownDivergences but now matches real Cloud Tasks; remove it from the ledger", name)
+				}
+			}
+		})
 	}
 }
 
@@ -93,25 +134,23 @@ func TestEmulatorHappyPath(t *testing.T) {
 		t.Fatalf("load happy-path golden: %v", err)
 	}
 
-	addr := startEmulator(t)
+	for _, tr := range transports {
+		t.Run(tr.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+			client := tr.newClient(ctx, t)
 
-	client, err := conformance.NewEmulatorClient(ctx, addr)
-	if err != nil {
-		t.Fatalf("dial emulator: %v", err)
-	}
-	defer client.Close()
+			snaps := conformance.RunHappyPath(ctx, client, conformance.RunOptions{
+				Project:  "conformance-test",
+				Location: "us-central1",
+				Prefix:   "emu",
+			})
 
-	snaps := conformance.RunHappyPath(ctx, client, conformance.RunOptions{
-		Project:  "conformance-test",
-		Location: "us-central1",
-		Prefix:   "emu",
-	})
-
-	for _, d := range conformance.CompareHappyPath(golden, snaps) {
-		t.Errorf("%s", d.String())
+			for _, d := range conformance.CompareHappyPath(golden, snaps) {
+				t.Errorf("%s", d.String())
+			}
+		})
 	}
 }
 
@@ -140,35 +179,40 @@ func TestEmulatorDispatch(t *testing.T) {
 		t.Fatalf("load dispatch golden: %v", err)
 	}
 
-	recv := httptest.NewServer(receiver.NewHandler())
-	defer recv.Close()
+	for _, tr := range transports {
+		t.Run(tr.name, func(t *testing.T) {
+			recv := httptest.NewServer(receiver.NewHandler())
+			defer recv.Close()
 
-	addr := startEmulator(t, "APP_ENGINE_EMULATOR_HOST="+recv.URL)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+			client := tr.newClient(ctx, t, "APP_ENGINE_EMULATOR_HOST="+recv.URL)
 
-	client, err := conformance.NewEmulatorClient(ctx, addr)
-	if err != nil {
-		t.Fatalf("dial emulator: %v", err)
-	}
-	defer client.Close()
+			snaps := conformance.RunDispatch(ctx, client, conformance.RunOptions{
+				Project:  "conformance-test",
+				Location: "us-central1",
+				Prefix:   "emu",
+			}, recv.URL)
 
-	snaps := conformance.RunDispatch(ctx, client, conformance.RunOptions{
-		Project:  "conformance-test",
-		Location: "us-central1",
-		Prefix:   "emu",
-	}, recv.URL)
-
-	for _, d := range conformance.CompareDispatch(golden, snaps) {
-		t.Errorf("%s", d.String())
+			for _, d := range conformance.CompareDispatch(golden, snaps) {
+				t.Errorf("%s", d.String())
+			}
+		})
 	}
 }
 
-// startEmulator builds the emulator from the repo root, runs it on a free port
-// with the process environment plus any extraEnv entries ("KEY=value"), and
-// returns its address. The process is killed on test cleanup.
-func startEmulator(t *testing.T, extraEnv ...string) string {
+// emulatorAddrs is where a started emulator serves each transport.
+type emulatorAddrs struct {
+	grpc    string // host:port
+	restURL string // base URL
+}
+
+// startEmulator builds the emulator from the repo root, runs it with gRPC and
+// REST on free ports and the process environment plus any extraEnv entries
+// ("KEY=value"), and returns its addresses. The process is killed on test
+// cleanup.
+func startEmulator(t *testing.T, extraEnv ...string) emulatorAddrs {
 	t.Helper()
 
 	repoRoot, err := filepath.Abs("../..")
@@ -183,8 +227,8 @@ func startEmulator(t *testing.T, extraEnv ...string) string {
 		t.Fatalf("build emulator: %v\n%s", err, out)
 	}
 
-	port := freePort(t)
-	cmd := exec.Command(bin, "-port", port)
+	port, restPort := freePort(t), freePort(t)
+	cmd := exec.Command(bin, "-port", port, "-rest-port", restPort)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -192,9 +236,13 @@ func startEmulator(t *testing.T, extraEnv ...string) string {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 
-	addr := "localhost:" + port
-	waitForListen(t, addr)
-	return addr
+	addrs := emulatorAddrs{
+		grpc:    "localhost:" + port,
+		restURL: "http://localhost:" + restPort,
+	}
+	waitForListen(t, addrs.grpc)
+	waitForListen(t, "localhost:"+restPort)
+	return addrs
 }
 
 func freePort(t *testing.T) string {

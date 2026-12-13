@@ -36,6 +36,7 @@ docker run \
   -host 0.0.0.0 \
   -initial-queue projects/test-project/locations/us-central1/queues/test \
   -port 8930 \
+  -rest-port 8932 \
   -openid-issuer http://cloud-tasks-emulator:8050
 
 echo ""
@@ -51,7 +52,8 @@ docker run \
   --network "$network_name" \
   golang:1.26-alpine \
   go run smoketests.go \
-  -emulator-port 8930
+  -emulator-port 8930 \
+  -emulator-rest-port 8932
 
 test_result=$?
 set -o errexit
@@ -93,6 +95,7 @@ else
     --network "$network_name" \
     -e HOST=0.0.0.0 \
     -e PORT=8931 \
+    -e REST_PORT=8933 \
     -e OPENID_ISSUER=http://cloud-tasks-emulator-env:8050 \
     -e INITIAL_QUEUE=projects/test-project/locations/us-central1/queues/queue-a,projects/test-project/locations/us-central1/queues/queue-b \
     "$EMULATOR_DOCKER_IMAGE"
@@ -112,6 +115,7 @@ else
     go run smoketests.go \
     -emulator-host cloud-tasks-emulator-env \
     -emulator-port 8931 \
+    -emulator-rest-port 8933 \
     -http-handler-host ct-smoketests-env \
     -queue-path projects/test-project/locations/us-central1/queues/queue-b \
     -expect-queue projects/test-project/locations/us-central1/queues/queue-a

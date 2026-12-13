@@ -19,6 +19,11 @@ type ServerOptions = engine.Options
 // Server is the gRPC CloudTasksServer implementation. It is a thin handler that
 // translates proto requests and responses on/off the engine.
 type Server struct {
+	// Embedding the generated stub keeps the server satisfying CloudTasksServer
+	// when a client library update adds an RPC: the new method answers
+	// Unimplemented instead of breaking the build.
+	tasks.UnimplementedCloudTasksServer
+
 	engine *engine.Engine
 
 	// Options records the options the server was built with. They are consumed by

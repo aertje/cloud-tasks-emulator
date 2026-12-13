@@ -65,6 +65,14 @@ The test builds and starts the emulator (from the parent module) on a free port,
 replays the battery, and reports every status code, message template or error
 detail that differs from the golden. It skips if no golden snapshot is present.
 
+Every battery replays twice, once over each transport the emulator serves: gRPC
+and REST (the official client's HTTP/JSON transport, `NewRESTClient`). Both are
+held to the same golden, which was recorded over gRPC, so the REST API must
+report the same codes, messages and details. Over REST the client only derives
+a code from the HTTP status, which cannot tell `FailedPrecondition` from
+`InvalidArgument`, so the harness reads the status from the JSON error body
+instead (see `resterror.go`).
+
 Error details (the `*errdetails.*` payloads Cloud Tasks attaches to some errors,
 e.g. a `Help` link on an invalid-name `InvalidArgument`) are compared as part of
 the contract. Their text is prototext, whose field separator is deliberately

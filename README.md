@@ -6,7 +6,8 @@ emulator, so this project fills the gap until they do.
 
 It implements the Cloud Tasks v2 API and speaks the standard gRPC protocol,
 so you point any official Cloud Tasks client library at it and use it as you
-normally would.
+normally would. It can also serve the same API over [REST](#rest-api), for
+clients that use HTTP/JSON.
 
 This project is not affiliated with Google.
 
@@ -21,6 +22,7 @@ Supported:
   backoff) - see [Rate limits and retries](#rate-limits-and-retries).
 - Self-signed, verifiable OIDC authentication tokens for HTTP target tasks -
   see [OIDC authentication](#oidc-authentication).
+- The REST (HTTP/JSON) API alongside gRPC - see [REST API](#rest-api).
 
 Known limitations:
 
@@ -93,7 +95,8 @@ underscores). Explicit flags take precedence over environment variables.
 | Flag | Env var | Default | Description |
 | --- | --- | --- | --- |
 | `-host` | `HOST` | `localhost` | Host to bind. Use `0.0.0.0` in Docker/k8s. |
-| `-port` | `PORT` | `8123` | Port to bind. |
+| `-port` | `PORT` | `8123` | Port to bind for gRPC. |
+| `-rest-port` | `REST_PORT` | (none) | Port to serve the REST (HTTP/JSON) API on, bound to the same host. REST is disabled when unset. See [REST API](#rest-api). |
 | `-initial-queue` | `INITIAL_QUEUE` | (none) | Queue to create on startup. Repeat the flag for multiple queues; the env var accepts a comma-separated list. |
 | `-openid-issuer` | `OPENID_ISSUER` | (none) | Serve an OIDC discovery endpoint at this URL and use it as the JWT `iss`. See [OIDC authentication](#oidc-authentication). |
 | `-openid-signing-key` | `OPENID_SIGNING_KEY` | (baked-in dev key) | Path to a PEM-encoded RSA private key used to sign OIDC tokens. |
@@ -123,6 +126,57 @@ the client exactly as you would against production.
 
 See [EXAMPLES.md](./EXAMPLES.md#connecting-a-client) for connection snippets in
 Python, Go, PHP, and JavaScript.
+
+## REST API
+
+The emulator can serve the Cloud Tasks v2 REST API next to gRPC, for clients
+that speak HTTP/JSON. It is off by default; set `-rest-port` to turn it on:
+
+```sh
+docker run -p 8123:8123 -p 8124:8124 ghcr.io/aertje/cloud-tasks-emulator:latest \
+  -host 0.0.0.0 -port 8123 -rest-port 8124 \
+  -initial-queue projects/dev/locations/here/queues/anotherq
+```
+
+The paths, request bodies and responses are those of the
+[production REST API](https://cloud.google.com/tasks/docs/reference/rest), with
+no authentication:
+
+```sh
+curl -X POST http://localhost:8124/v2/projects/dev/locations/here/queues/anotherq/tasks \
+  -d '{"task": {"httpRequest": {"url": "http://localhost:8080/handler"}}}'
+
+curl http://localhost:8124/v2/projects/dev/locations/here/queues/anotherq/tasks
+```
+
+To use a REST client library, override its API endpoint (also called the root
+URL) with the emulator's `http://host:port` and disable credentials. See
+[EXAMPLES.md](./EXAMPLES.md#connecting-a-rest-client) for a Go snippet.
+
+Both transports share one emulator, so a queue created over gRPC is visible
+over REST and the other way around. Errors use Google's JSON error format, with
+the same status, message and details as the gRPC error:
+
+```json
+{
+  "error": {
+    "code": 404,
+    "message": "Queue does not exist. If you just created the queue, wait at least a minute for the queue to initialize.",
+    "status": "NOT_FOUND"
+  }
+}
+```
+
+Notes:
+
+- The [known limitations](#features) apply equally. Methods the emulator does
+  not implement respond with `501` and status `UNIMPLEMENTED`.
+- A request body containing a field the API does not define is rejected with
+  `400`, as in production.
+- The API discovery document is not served. Clients built from the discovery
+  document need to load it from Google or from their bundled copy.
+- REST is only available in the standalone emulator, not in the
+  [embedded Go package](#embedding-in-go-tests).
 
 ## Embedding in Go tests
 

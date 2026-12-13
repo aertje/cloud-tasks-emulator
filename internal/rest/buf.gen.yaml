@@ -1,0 +1,13 @@
+# Generates the grpc-gateway REST handlers for the Cloud Tasks v2 API.
+# Run via `go generate ./internal/rest` (see doc.go for the pinned proto source).
+version: v2
+plugins:
+  # The generator version is pinned by the tool directive in go.mod.
+  - local: [go, tool, protoc-gen-grpc-gateway]
+    out: cloudtaskspb
+    opt:
+      # The proto message and service types live in the official client module,
+      # so generate a standalone package that imports them.
+      - standalone=true
+      # Strip the upstream Go package path so the file lands directly in out.
+      - module=cloud.google.com/go/cloudtasks/apiv2/cloudtaskspb

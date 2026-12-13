@@ -26,3 +26,14 @@ func NewEmulatorClient(ctx context.Context, addr string) (*cloudtasks.Client, er
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
 	)
 }
+
+// NewEmulatorRESTClient points the official client's REST (HTTP/JSON) transport
+// at a running emulator's REST endpoint, e.g. "http://localhost:8124", with no
+// credentials. It returns the same client type as NewEmulatorClient, so every
+// battery can replay over either transport.
+func NewEmulatorRESTClient(ctx context.Context, baseURL string) (*cloudtasks.Client, error) {
+	return cloudtasks.NewRESTClient(ctx,
+		option.WithEndpoint(baseURL),
+		option.WithoutAuthentication(),
+	)
+}

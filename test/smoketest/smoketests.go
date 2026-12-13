@@ -93,6 +93,19 @@ func getQueue(client *cloudtasks.Client, queuePath string) {
 	log.Printf("Confirmed queue exists: %s", queuePath)
 }
 
+// getQueueOverREST checks that the emulator also serves the queue over its
+// REST API, which listens on a separate port from gRPC.
+func getQueueOverREST(restBaseUrl string, queuePath string) {
+	log.Printf("Checking queue exists over REST: %s", queuePath)
+
+	queue := fetchJsonFromUrl(restBaseUrl + "/v2/" + queuePath)
+	// A missing or non-string name (e.g. an error response) fails the comparison.
+	name, _ := queue["name"].(string)
+	assertEqual(queuePath, name)
+
+	log.Printf("Confirmed queue exists over REST: %s", queuePath)
+}
+
 func createTask(client *cloudtasks.Client, queuePath string, httpHandlerUrl string) string {
 	log.Printf("Queuing task:\n -> Queue:      %s\n -> Target URL: %s", queuePath, httpHandlerUrl)
 
@@ -235,6 +248,7 @@ func (s *stringSliceFlag) Set(value string) error {
 func main() {
 	emulatorHost := flag.String("emulator-host", "cloud-tasks-emulator", "The hostname for the emulator")
 	emulatorPort := flag.String("emulator-port", "8123", "The port for the emulator")
+	emulatorRestPort := flag.String("emulator-rest-port", "", "The port for the emulator's REST API (skips the REST check if empty)")
 	httpHandlerHost := flag.String("http-handler-host", "ct-smoketests", "The hostname we can be reached on")
 	httpHandlerPort := flag.String("http-handler-port", "8920", "The port our HTTP handler can be reached on")
 	queuePath := flag.String("queue-path", "projects/test-project/locations/us-central1/queues/test", "Queue to use (must exist)")
@@ -251,6 +265,10 @@ func main() {
 
 	for _, expectQueue := range expectQueues {
 		getQueue(client, expectQueue)
+	}
+
+	if *emulatorRestPort != "" {
+		getQueueOverREST(fmt.Sprintf("http://%s:%s", *emulatorHost, *emulatorRestPort), *queuePath)
 	}
 
 	// Purge first so repeated local runs against a reused emulator start clean.

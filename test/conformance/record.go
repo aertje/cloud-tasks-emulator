@@ -8,7 +8,6 @@ import (
 	"time"
 
 	_ "google.golang.org/genproto/googleapis/rpc/errdetails" // register error-detail protos for status.Details
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 )
@@ -111,7 +110,7 @@ func invoke(ctx context.Context, c *Client, cs Case, p Params) Result {
 		_ = withStep(ctx, c, p, cs.Teardown) // best-effort
 	}
 
-	st, _ := status.FromError(err)
+	st := statusOf(err)
 	r.Code = st.Code().String()
 	r.Message = st.Message()
 	r.Template = Normalize(r.Message, p)

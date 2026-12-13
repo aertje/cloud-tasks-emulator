@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	// Embed the timezone database: the Docker image is bare Alpine with no
 	// tzdata package, and the server renders a schedule time in US Pacific
@@ -23,6 +24,7 @@ import (
 
 	"github.com/aertje/cloud-tasks-emulator/v2/internal/maybe"
 	"github.com/aertje/cloud-tasks-emulator/v2/internal/oidc"
+	"github.com/aertje/cloud-tasks-emulator/v2/internal/rest"
 	"github.com/aertje/cloud-tasks-emulator/v2/internal/server"
 
 	"github.com/lmittmann/tint"
@@ -76,6 +78,7 @@ func main() {
 
 	host := fs.String("host", "localhost", "The host name")
 	port := fs.String("port", "8123", "The port")
+	restPort := fs.String("rest-port", "", "Port to serve the REST (HTTP/JSON) API on, alongside gRPC on -port; leave empty to disable REST")
 	openidIssuer := fs.String("openid-issuer", "", "URL to serve the OpenID configuration on, if required")
 	openidSigningKey := fs.String("openid-signing-key", "", "Path to a PEM-encoded RSA private key used to sign OIDC tokens (defaults to a baked-in development key)")
 	hardResetOnPurgeQueue := fs.Bool("hard-reset-on-purge-queue", false, "Set to force the 'Purge Queue' call to perform a hard reset of all state (differs from production)")
@@ -112,7 +115,8 @@ func main() {
 		slog.Info("signing OIDC tokens with custom key", "path", *openidSigningKey)
 	}
 
-	var openIDServer maybe.M[*http.Server]
+	// The HTTP servers that run alongside gRPC, each only when its flag asks.
+	var httpServers []namedHTTPServer
 	if *openidIssuer != "" {
 		// ConfigureIssuer publishes JWKS from a concrete config, so it needs the
 		// signing key up front; fall back to the default key only when no custom
@@ -125,7 +129,7 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		openIDServer = maybe.Some(srv)
+		httpServers = append(httpServers, namedHTTPServer{name: "OpenID", srv: srv})
 		oidcCfg = maybe.Some(cfg)
 		slog.Info("serving OpenID configuration", "issuer", *openidIssuer, "addr", srv.Addr)
 	}
@@ -137,6 +141,20 @@ func main() {
 		AppEngineRegionID:     maybe.OfNonZero(*appEngineRegionID),
 		OIDC:                  oidcCfg,
 	})
+
+	if *restPort != "" {
+		handler, err := rest.NewHandler(emulatorServer, slog.Default())
+		if err != nil {
+			panic(err)
+		}
+		srv := &http.Server{
+			Addr:              net.JoinHostPort(*host, *restPort),
+			Handler:           handler,
+			ReadHeaderTimeout: restReadHeaderTimeout,
+		}
+		httpServers = append(httpServers, namedHTTPServer{name: "REST", srv: srv})
+		slog.Info("serving REST API", "addr", srv.Addr)
+	}
 
 	lis, err := net.Listen("tcp", fmt.Sprintf("%v:%v", *host, *port))
 	if err != nil {
@@ -152,16 +170,27 @@ func main() {
 		createInitialQueue(emulatorServer, queueName)
 	}
 
-	if err := serve(grpcServer, lis, openIDServer, emulatorServer); err != nil {
+	if err := serve(grpcServer, lis, httpServers, emulatorServer); err != nil {
 		panic(err)
 	}
 }
 
-// serve runs the gRPC server and the optional OpenID HTTP server until one of
-// them exits or a SIGINT/SIGTERM arrives, then shuts the other down too. It
-// also stops the emulator engine so no queue or dispatch goroutine outlives
-// the process. It returns the first non-nil error from any server.
-func serve(grpcServer *grpc.Server, lis net.Listener, openIDServer maybe.M[*http.Server], emulatorServer *server.Server) error {
+// restReadHeaderTimeout bounds how long the REST server waits for a request's
+// headers, so a stalled connection cannot hold a goroutine open indefinitely.
+const restReadHeaderTimeout = 10 * time.Second
+
+// namedHTTPServer is an HTTP server that runs alongside the gRPC server, with
+// the name it is reported under when it fails.
+type namedHTTPServer struct {
+	name string
+	srv  *http.Server
+}
+
+// serve runs the gRPC server and the optional HTTP servers (OpenID, REST) until
+// one of them exits or a SIGINT/SIGTERM arrives, then shuts the others down
+// too. It also stops the emulator engine so no queue or dispatch goroutine
+// outlives the process. It returns the first non-nil error from any server.
+func serve(grpcServer *grpc.Server, lis net.Listener, httpServers []namedHTTPServer, emulatorServer *server.Server) error {
 	// Cancelled on signal, or by any server goroutine returning (via the deferred
 	// cancel), so one server stopping brings the others down with it.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -179,11 +208,11 @@ func serve(grpcServer *grpc.Server, lis net.Listener, openIDServer maybe.M[*http
 		return nil
 	})
 
-	if srv, ok := openIDServer.Get(); ok {
+	for _, s := range httpServers {
 		group.Go(func() error {
 			defer cancel()
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				return fmt.Errorf("OpenID server: %w", err)
+			if err := s.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fmt.Errorf("%s server: %w", s.name, err)
 			}
 			return nil
 		})
@@ -194,14 +223,19 @@ func serve(grpcServer *grpc.Server, lis net.Listener, openIDServer maybe.M[*http
 	group.Go(func() error {
 		<-ctx.Done()
 		slog.Info("shutting down cloud tasks emulator")
-		// Stop accepting RPCs and let in-flight ones drain first, then tear down
-		// the engine so its queue and dispatch goroutines don't outlive us.
+		// Stop accepting requests on every transport and let in-flight ones
+		// drain first, then tear down the engine so its queue and dispatch
+		// goroutines don't outlive us.
 		grpcServer.GracefulStop()
-		emulatorServer.Stop()
-		if srv, ok := openIDServer.Get(); ok {
-			if err := srv.Shutdown(context.Background()); err != nil {
-				return fmt.Errorf("OpenID server shutdown: %w", err)
+		var shutdownErrs []error
+		for _, s := range httpServers {
+			if err := s.srv.Shutdown(context.Background()); err != nil {
+				shutdownErrs = append(shutdownErrs, fmt.Errorf("%s server shutdown: %w", s.name, err))
 			}
+		}
+		emulatorServer.Stop()
+		if err := errors.Join(shutdownErrs...); err != nil {
+			return err
 		}
 		slog.Info("cloud tasks emulator stopped")
 		return nil

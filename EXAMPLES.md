@@ -139,6 +139,26 @@ await client.createTask({
 });
 ```
 
+## Connecting a REST client
+
+Start the emulator with `-rest-port` (see the
+[REST API](./README.md#rest-api) section), then point the client's endpoint at
+it. In Go, the official client has a REST transport:
+
+```go
+import (
+	"context"
+
+	cloudtasks "cloud.google.com/go/cloudtasks/apiv2"
+	"google.golang.org/api/option"
+)
+
+client, err := cloudtasks.NewRESTClient(context.Background(),
+	option.WithEndpoint("http://localhost:8124"),
+	option.WithoutAuthentication(),
+)
+```
+
 ## Embedding in Go tests
 
 The `emulator` package serves over an in-memory (bufconn) connection, so no TCP

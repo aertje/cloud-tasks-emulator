@@ -14,6 +14,10 @@ updates:
       interval: "weekly"
     groups:
       go-deps:
+        applies-to: version-updates
+        patterns: ["*"]
+      go-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: "gomod"
@@ -22,6 +26,22 @@ updates:
       interval: "weekly"
     groups:
       go-deps:
+        applies-to: version-updates
+        patterns: ["*"]
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "gomod"
+    directory: "/test/conformance/receiver"
+    schedule:
+      interval: "weekly"
+    groups:
+      go-deps:
+        applies-to: version-updates
+        patterns: ["*"]
+      go-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: "gomod"
@@ -30,4 +50,8 @@ updates:
       interval: "weekly"
     groups:
       go-deps:
+        applies-to: version-updates
+        patterns: ["*"]
+      go-security:
+        applies-to: security-updates
         patterns: ["*"]

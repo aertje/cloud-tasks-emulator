@@ -1039,7 +1039,7 @@ func TestOIDCAuthenticatedTaskExecution(t *testing.T) {
 	require.NoError(t, err)
 
 	claims := token.Claims.(*oidc.Claims)
-	assert.Equal(t, jwt.ClaimStrings{targetURL}, claims.Audience, "Specifies audience")
+	assert.Equal(t, targetURL, claims.Audience, "Specifies audience")
 	assert.Equal(t, "emulator@service.test", claims.Email, "Specifies email")
 	assert.Equal(t, "http://localhost:8980", claims.Issuer, "Specifies issuer")
 }

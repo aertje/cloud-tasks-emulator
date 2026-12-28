@@ -4,7 +4,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +28,7 @@ func TestCreateOIDCTokenSetsCorrectData(t *testing.T) {
 
 	claims := token.Claims.(*Claims)
 
-	assert.Equal(t, jwt.ClaimStrings{"http://my.service/foo?bar=v"}, claims.Audience, "Specifies audience")
+	assert.Equal(t, "http://my.service/foo?bar=v", claims.Audience, "Specifies audience")
 	assert.Equal(t, config.IssuerURL, claims.Issuer, "Specifies issuer")
 	assert.Equal(t, "foobar@service.com", claims.Email, "Specifies email")
 	assert.Equal(t, "foobar@service.com", claims.Subject, "Specifies subject")
@@ -47,13 +50,54 @@ func TestCreateOIDCTokenWithCustomAudienceSetsCorrectData(t *testing.T) {
 
 	claims := token.Claims.(*Claims)
 
-	assert.Equal(t, jwt.ClaimStrings{"http://my.api"}, claims.Audience, "Specifies audience")
+	assert.Equal(t, "http://my.api", claims.Audience, "Specifies audience")
 	assert.Equal(t, config.IssuerURL, claims.Issuer, "Specifies issuer")
 	assert.Equal(t, "foobar@service.com", claims.Email, "Specifies email")
 	assert.True(t, claims.EmailVerified, "Specifies email")
 	assertRoughNumericDate(t, 0*time.Second, claims.IssuedAt, "Issued now")
 	assertRoughNumericDate(t, 0*time.Second, claims.NotBefore, "Not before now")
 	assertRoughNumericDate(t, 5*time.Minute, claims.ExpiresAt, "Expires in 5 mins")
+}
+
+func TestCreateOIDCTokenEncodesAudienceAsString(t *testing.T) {
+	// Cloud Tasks sends "aud" as a JSON string. Google's idtoken package
+	// decodes it into a string field, so it rejects a one-element array.
+	tests := []struct {
+		name     string
+		audience string
+		want     string
+	}{
+		{name: "default audience", audience: "", want: "http://my.service/foo"},
+		{name: "custom audience", audience: "http://my.api", want: "http://my.api"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenStr, err := DefaultConfig().CreateToken(time.Now(), "foobar@service.com", "http://my.service/foo", tt.audience)
+			require.NoError(t, err)
+
+			segments := strings.Split(tokenStr, ".")
+			require.Len(t, segments, 3)
+			payload, err := base64.RawURLEncoding.DecodeString(segments[1])
+			require.NoError(t, err)
+
+			var claims map[string]any
+			require.NoError(t, json.Unmarshal(payload, &claims))
+			assert.Equal(t, tt.want, claims["aud"])
+		})
+	}
+}
+
+func TestCreateOIDCTokenPassesAudienceValidation(t *testing.T) {
+	config := DefaultConfig()
+	tokenStr, err := config.CreateToken(time.Now(), "foobar@service.com", "http://my.service/foo", "http://my.api")
+	require.NoError(t, err)
+	keyFunc := func(*jwt.Token) (any, error) { return config.PrivateKey.Public(), nil }
+
+	_, err = jwt.NewParser(jwt.WithAudience("http://my.api")).ParseWithClaims(tokenStr, &Claims{}, keyFunc)
+	require.NoError(t, err)
+
+	_, err = jwt.NewParser(jwt.WithAudience("http://other.api")).ParseWithClaims(tokenStr, &Claims{}, keyFunc)
+	require.ErrorIs(t, err, jwt.ErrTokenInvalidAudience)
 }
 
 func TestCreateOIDCTokenSignatureIsValidAgainstKey(t *testing.T) {

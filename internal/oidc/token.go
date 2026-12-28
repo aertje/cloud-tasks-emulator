@@ -52,7 +52,17 @@ type Config struct {
 type Claims struct {
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
+	// Audience shadows RegisteredClaims.Audience so that "aud" is encoded as a
+	// JSON string, as in the tokens Cloud Tasks sends. RegisteredClaims would
+	// encode it as a one-element array, which Google's idtoken package rejects.
+	Audience string `json:"aud"`
 	jwt.RegisteredClaims
+}
+
+// GetAudience implements jwt.Claims with the shadowing Audience field, so that
+// audience validation sees the value that is on the wire.
+func (c Claims) GetAudience() (jwt.ClaimStrings, error) {
+	return jwt.ClaimStrings{c.Audience}, nil
 }
 
 // NewConfig builds a Config that signs OIDC tokens with the RSA private key in
@@ -97,9 +107,9 @@ func (c Config) CreateToken(now time.Time, serviceAccountEmail string, handlerUr
 	claims := Claims{
 		Email:         serviceAccountEmail,
 		EmailVerified: true,
+		Audience:      audience,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   serviceAccountEmail,
-			Audience:  jwt.ClaimStrings{audience},
 			Issuer:    c.IssuerURL,
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
